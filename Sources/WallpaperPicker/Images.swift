@@ -53,7 +53,7 @@ enum Analyzer {
     static func compute(_ wp: Wallpaper) -> WallpaperInfo? {
         guard let source = CGImageSourceCreateWithURL(wp.url as CFURL, nil),
               let size = pixelSize(source),
-              let thumb = cachedThumb(wp) ?? makeThumb(wp, source: source, size: size)
+              let thumb = thumbnail(wp)
         else { return nil }
         let palette = Palette.analyze(thumb)
         return WallpaperInfo(width: Int(size.width), height: Int(size.height),
@@ -76,22 +76,41 @@ enum Analyzer {
         Store.thumbs.appendingPathComponent(wp.key + ".jpg")
     }
 
+    // One wallpaper's thumbnail is made once at a time: the palette reader
+    // and the cards ask for it together, and two writers swapping the same
+    // cache file under a half-read image left cards half grey.
+    private static let thumbLocks = KeyedLocks()
+
     static func thumbnail(_ wp: Wallpaper) -> CGImage? {
-        if let cached = cachedThumb(wp) { return cached }
-        guard let source = CGImageSourceCreateWithURL(wp.url as CFURL, nil),
-              let size = pixelSize(source)
-        else { return nil }
-        return makeThumb(wp, source: source, size: size)
+        thumbLocks.withLock(wp.key) {
+            if let cached = cachedThumb(wp) { return cached }
+            guard let source = CGImageSourceCreateWithURL(wp.url as CFURL, nil),
+                  let size = pixelSize(source)
+            else { return nil }
+            return makeThumb(wp, source: source, size: size)
+        }
     }
 
+    // Decoded now, not on first draw, so a later change to the file can't
+    // leave a half-drawn picture behind; a damaged file is made again.
     private static func cachedThumb(_ wp: Wallpaper) -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(thumbURL(wp) as CFURL, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        let url = thumbURL(wp)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        guard CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+              let image = CGImageSourceCreateImageAtIndex(source, 0, options)
+        else {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        return image
     }
 
     // Big enough to fill the card in front on a Retina screen (about
     // 640×400 px of picture, cropped to 16:10), whatever the shape.
     private static func makeThumb(_ wp: Wallpaper, source: CGImageSource, size: CGSize) -> CGImage? {
+        // Still being copied in: try again once it has settled (its key changes then).
+        guard CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return nil }
         let need = min(1, max(640 / size.width, 400 / size.height))
         let maxPixel = min(1600, max(64, Int((max(size.width, size.height) * need).rounded(.up))))
         guard let image = downsample(source, maxPixel: maxPixel) else { return nil }
@@ -113,7 +132,8 @@ enum Analyzer {
     // The wallpaper at the size it fills `pixels` with (cropped, no upscaling).
     static func preview(_ wp: Wallpaper, covering pixels: CGSize) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(wp.url as CFURL, nil),
-              let size = pixelSize(source)
+              let size = pixelSize(source),
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
         else { return nil }
         let scale = min(1, max(pixels.width / size.width, pixels.height / size.height))
         return downsample(source, maxPixel: Int((max(size.width, size.height) * scale).rounded(.up)))
@@ -127,6 +147,30 @@ enum Analyzer {
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+}
+
+// A lock for each key, so work on one key waits while other keys go ahead.
+final class KeyedLocks: @unchecked Sendable {
+    private let guardLock = NSLock()
+    private var locks: [String: (lock: NSLock, users: Int)] = [:]
+
+    func withLock<T>(_ key: String, _ body: () -> T) -> T {
+        guardLock.lock()
+        let lock = locks[key]?.lock ?? NSLock()
+        locks[key] = (lock, (locks[key]?.users ?? 0) + 1)
+        guardLock.unlock()
+
+        lock.lock()
+        defer {
+            lock.unlock()
+            guardLock.lock()
+            if let entry = locks[key] {
+                locks[key] = entry.users > 1 ? (entry.lock, entry.users - 1) : nil
+            }
+            guardLock.unlock()
+        }
+        return body()
     }
 }
 

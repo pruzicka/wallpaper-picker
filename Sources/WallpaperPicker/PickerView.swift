@@ -884,12 +884,16 @@ private struct BackdropView: View {
                        natural: pixelSize ?? layer.image.size)
                     .transition(.asymmetric(
                         insertion: layer.full ? .opacity : .opacity.combined(with: .scale(scale: 1.035)),
-                        removal: .identity))
+                        removal: .opacity))
             }
         }
         .frame(width: size.width, height: size.height)
         .clipped()
         .animation(.easeOut(duration: 0.3), value: mode)
+        .onChange(of: mode) { _, mode in
+            guard mode.showsEdge, let key = wallpaper?.key else { return }
+            withAnimation(.easeOut(duration: 0.3)) { layers = layers.filter { $0.key == key } }
+        }
         .task(id: wallpaper?.key) {
             guard let wp = wallpaper else {
                 layers = []
@@ -929,10 +933,14 @@ private struct BackdropView: View {
         }
     }
 
+    // The last picture stays under the new one while it fades in. When the
+    // new one may not cover the screen (Fit, Centre), another wallpaper
+    // fades out instead, or it would show round the edges.
     private func show(_ wp: Wallpaper, _ image: NSImage, full: Bool) {
-        if layers.count > 1 { layers.removeFirst(layers.count - 1) }
         withAnimation(.easeOut(duration: full ? 0.25 : 0.4)) {
-            layers.append(Layer(key: wp.key, image: image, full: full))
+            var kept = mode.showsEdge ? layers.filter { $0.key == wp.key } : layers
+            if kept.count > 1 { kept.removeFirst(kept.count - 1) }
+            layers = kept + [Layer(key: wp.key, image: image, full: full)]
         }
     }
 }
