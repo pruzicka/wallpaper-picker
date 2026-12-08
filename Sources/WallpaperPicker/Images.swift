@@ -61,11 +61,23 @@ enum Analyzer {
                              edge: palette.edge, path: wp.url.path)
     }
 
+    // Pictures past this many pixels aren't read at all: ImageIO may decode
+    // the whole of one before shrinking it, gigabytes for the biggest.
+    static let maxPixels = 150_000_000
+
+    static func withinBudget(width: Int, height: Int) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+        return !overflow && pixels <= maxPixels
+    }
+
+    // The picture's size, read from its header; nil when it's unreadable or
+    // too big to decode, so no thumbnail, palette or preview is made of it.
     static func pixelSize(_ source: CGImageSource) -> CGSize? {
         guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int,
               let h = props[kCGImagePropertyPixelHeight] as? Int,
-              w > 0, h > 0
+              withinBudget(width: w, height: h)
         else { return nil }
         // Orientations 5–8 are turned a quarter.
         let orientation = props[kCGImagePropertyOrientation] as? Int ?? 1
