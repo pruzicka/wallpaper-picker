@@ -12,6 +12,10 @@ a wallpaper picker for Quickshell on Hyprland by
 [u/dhruvsha](https://www.reddit.com/user/dhruvsha/). I saw it on Reddit and made
 this macOS version. All credit for the idea and the design goes to them.
 
+**On Omarchy?** The same deck is available as an Omarchy shell plugin:
+[pruzicka/omarchy-wallpaper-picker](https://github.com/pruzicka/omarchy-wallpaper-picker)
+(`omarchy plugin add https://github.com/pruzicka/omarchy-wallpaper-picker --enable`).
+
 ![Wallpaper Picker: the card deck sorted by colour](docs/screenshot.jpg)
 
 Requires macOS 14 or later.
